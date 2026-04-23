@@ -5,6 +5,7 @@ import 'data/lexicon_entry.dart';
 import 'data/note_record.dart';
 import 'data/settings_repository.dart';
 import 'services/speech_service.dart';
+import 'services/whisper_asr_service.dart';
 
 /// Overridden in [main] with the opened singleton.
 final appDatabaseProvider = Provider<AppDatabase>(
@@ -28,6 +29,12 @@ final settingsRepositoryProvider = Provider<SettingsRepository>(
 final speechServiceProvider = Provider<SpeechService>(
   (ref) => SpeechService(),
 );
+
+final whisperAsrServiceProvider = Provider<WhisperAsrService>((ref) {
+  final service = WhisperAsrService();
+  ref.onDispose(service.dispose);
+  return service;
+});
 
 final noteByIdProvider = FutureProvider.family<NoteRecord?, int>(
   (ref, id) async {

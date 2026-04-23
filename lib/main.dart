@@ -3,11 +3,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'app_shell.dart';
 import 'data/app_database.dart';
+import 'platform/sherpa_init.dart';
 import 'providers.dart';
 import 'theme/app_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  initSherpaBindings();
   final db = await AppDatabase.open();
   runApp(
     ProviderScope(

@@ -8,7 +8,8 @@ plugins {
 android {
     namespace = "com.mobiletranscribe.mobile_transcribe"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
+    // record_android, sherpa_onnx, and other plugins require NDK 27
+    ndkVersion = "27.0.12077973"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -24,7 +25,8 @@ android {
         applicationId = "com.mobiletranscribe.mobile_transcribe"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        // record_android and other plugins require API 23+
+        minSdk = maxOf(23, flutter.minSdkVersion)
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName

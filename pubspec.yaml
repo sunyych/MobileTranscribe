@@ -11,6 +11,8 @@ dependencies:
     sdk: flutter
   cupertino_icons: ^1.0.8
   speech_to_text: ^7.0.0
+  sherpa_onnx: ^1.12.36
+  record: ^6.2.0
   permission_handler: ^11.3.1
   path_provider: ^2.1.4
   share_plus: ^10.1.2
@@ -22,6 +24,7 @@ dependencies:
   flutter_contacts: ^1.1.9+2
   csv: ^6.0.0
   shared_preferences: ^2.3.3
+  wakelock_plus: ^1.2.8
 
 dev_dependencies:
   flutter_test:
@@ -30,3 +33,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/sherpa_whisper_base/
