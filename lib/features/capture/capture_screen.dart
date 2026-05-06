@@ -14,6 +14,7 @@ import 'package:speech_to_text/speech_to_text.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../data/note_record.dart';
+import '../../data/settings_repository.dart';
 import '../../providers.dart';
 import '../../services/glossary_service.dart';
 import '../../services/speech_service.dart';
@@ -35,15 +36,20 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
   static const int _whisperMinFinalDecodeBytes = 3200;
 
   final _glossary = const GlossaryService();
-  final List<String> _segments = [];
+  final List<_TimedSegment> _segments = [];
   String _activeSegment = '';
   String _lastError = '';
   bool _initializing = false;
   bool _listening = false;
+  bool _allDayMode = false;
   bool _keepListening = false;
   bool _restartQueued = false;
   bool _restartingSession = false;
   bool _manuallyStopped = false;
+  int? _autoSaveNoteId;
+  bool _autoSaveBusy = false;
+  bool _autoSaveQueued = false;
+  Timer? _autoSaveTimer;
 
   AudioRecorder? _whisperRecorder;
   BytesBuilder? _pcmBuilder;
@@ -57,11 +63,7 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
       !kIsWeb && (Platform.isIOS || Platform.isAndroid);
 
   String get _sessionTranscript {
-    final parts = <String>[
-      ..._segments,
-      if (_activeSegment.trim().isNotEmpty) _activeSegment.trim(),
-    ];
-    return parts.join('\n');
+    return _formatTimedTranscript(includeActive: true);
   }
 
   @override
@@ -70,17 +72,26 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
     _speechService = ref.read(speechServiceProvider);
     _speechService.addStatusListener(_handleSpeechStatus);
     _speechService.addErrorListener(_handleSpeechError);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadPreferences());
   }
 
   @override
   void dispose() {
     _speechService.removeStatusListener(_handleSpeechStatus);
     _speechService.removeErrorListener(_handleSpeechError);
+    _autoSaveTimer?.cancel();
     _pcmSubscription?.cancel();
     _whisperDecodeTimer?.cancel();
     _whisperRecorder?.dispose();
     _setWakeLock(false);
     super.dispose();
+  }
+
+  Future<void> _loadPreferences() async {
+    final allDay = await ref.read(settingsRepositoryProvider).getAllDayMode();
+    if (mounted) {
+      setState(() => _allDayMode = allDay);
+    }
   }
 
   Future<bool> _ensureMicAndSpeech({bool requestIosSpeech = true}) async {
@@ -104,6 +115,93 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
       await WakelockPlus.toggle(enable: enabled);
     } catch (_) {
       // Best-effort only.
+    }
+  }
+
+  Future<void> _setAllDayMode(bool enabled) async {
+    await ref.read(settingsRepositoryProvider).setAllDayMode(enabled);
+    if (mounted) {
+      setState(() => _allDayMode = enabled);
+    }
+  }
+
+  InputDevice? _recordInputDevice(InputDevicePreference? preference) {
+    if (preference == null || preference.id.trim().isEmpty) {
+      return null;
+    }
+    return InputDevice(id: preference.id, label: preference.label);
+  }
+
+  Future<void> _ensureAutoSaveNote() async {
+    if (_autoSaveNoteId != null) {
+      return;
+    }
+    final now = DateTime.now();
+    final db = ref.read(appDatabaseProvider);
+    final id = await db.insertNote(
+      NoteRecord(
+        id: null,
+        title: 'All-day ${DateFormat('yyyy-MM-dd').format(now)}',
+        body: '',
+        tags: 'all-day,transcript',
+        source: 'daily',
+        createdAt: now,
+        updatedAt: now,
+      ),
+    );
+    _autoSaveNoteId = id;
+    ref.invalidate(notesListProvider);
+  }
+
+  void _scheduleAutoSave() {
+    if (!_allDayMode || _autoSaveNoteId == null) {
+      return;
+    }
+    _autoSaveTimer?.cancel();
+    _autoSaveTimer = Timer(const Duration(seconds: 2), () {
+      _flushAutoSave();
+    });
+  }
+
+  Future<void> _flushAutoSave() async {
+    final noteId = _autoSaveNoteId;
+    if (!_allDayMode || noteId == null) {
+      return;
+    }
+    if (_autoSaveBusy) {
+      _autoSaveQueued = true;
+      return;
+    }
+
+    _autoSaveTimer?.cancel();
+    _autoSaveTimer = null;
+    _autoSaveBusy = true;
+    try {
+      final body = _formatTimedTranscript(includeActive: false);
+      if (body.trim().isEmpty) {
+        return;
+      }
+      final db = ref.read(appDatabaseProvider);
+      final note = await db.getNote(noteId);
+      if (note == null) {
+        return;
+      }
+      final lexicon = await db.listLexicon();
+      final processed = _glossary.apply(body, lexicon);
+      await db.updateNote(
+        note.copyWith(
+          body: processed,
+          updatedAt: DateTime.now(),
+        ),
+      );
+      ref.invalidate(notesListProvider);
+      ref.invalidate(noteByIdProvider(noteId));
+    } finally {
+      _autoSaveBusy = false;
+      if (_autoSaveQueued) {
+        _autoSaveQueued = false;
+        _scheduleAutoSave();
+      }
     }
   }
 
@@ -139,6 +237,20 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
     _manuallyStopped = false;
     _restartingSession = false;
     await _setWakeLock(true);
+    if (_allDayMode) {
+      try {
+        await _ensureAutoSaveNote();
+      } catch (e) {
+        setState(() {
+          _initializing = false;
+          _listening = false;
+          _lastError = 'Failed to prepare all-day note: $e';
+        });
+        _keepListening = false;
+        await _setWakeLock(false);
+        return;
+      }
+    }
 
     if (_useMobileWhisper) {
       await _startMobileWhisper();
@@ -197,10 +309,12 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
         return;
       }
 
+      final preferredInput = await settings.getInputDevicePreference();
       final cfg = RecordConfig(
         encoder: encoder,
         sampleRate: _whisperSampleRate,
         numChannels: 1,
+        device: _recordInputDevice(preferredInput),
         androidConfig: _androidRecordConfig(),
       );
 
@@ -371,6 +485,7 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
           });
         }
       }
+      await _flushAutoSave();
       return;
     }
 
@@ -380,9 +495,23 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
     if (mounted) {
       setState(() => _listening = false);
     }
+    await _flushAutoSave();
   }
 
   Future<void> _saveNote() async {
+    if (_autoSaveNoteId != null) {
+      await _flushAutoSave();
+      if (!mounted) {
+        return;
+      }
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => NoteDetailScreen(noteId: _autoSaveNoteId!),
+        ),
+      );
+      return;
+    }
+
     final db = ref.read(appDatabaseProvider);
     final lexicon = await db.listLexicon();
     final processed = _glossary.apply(_sessionTranscript, lexicon);
@@ -494,14 +623,53 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
       return;
     }
     if (_segments.isNotEmpty &&
-        _normalizeSegment(_segments.last) == normalized) {
+        _normalizeSegment(_segments.last.text) == normalized) {
       return;
     }
-    _segments.add(text.trim());
+    _segments.add(
+      _TimedSegment(
+        text: text.trim(),
+        committedAt: DateTime.now(),
+      ),
+    );
+    _scheduleAutoSave();
   }
 
   String _normalizeSegment(String text) {
     return text.trim().replaceAll(RegExp(r'\s+'), ' ');
+  }
+
+  String _formatTimedTranscript({required bool includeActive}) {
+    final items = <_TimedSegment>[
+      ..._segments,
+      if (includeActive && _activeSegment.trim().isNotEmpty)
+        _TimedSegment(
+          text: _activeSegment.trim(),
+          committedAt: DateTime.now(),
+        ),
+    ];
+    if (items.isEmpty) {
+      return '';
+    }
+
+    final bucketFormat = DateFormat('yyyy-MM-dd HH:00');
+    final timeFormat = DateFormat('HH:mm:ss');
+    final buffer = StringBuffer();
+    String? currentBucket;
+
+    for (final item in items) {
+      final bucket = bucketFormat.format(item.committedAt);
+      if (bucket != currentBucket) {
+        if (buffer.isNotEmpty) {
+          buffer.writeln();
+        }
+        buffer.writeln('## $bucket');
+        currentBucket = bucket;
+      }
+      buffer.writeln('- ${timeFormat.format(item.committedAt)} ${item.text}');
+    }
+
+    return buffer.toString().trimRight();
   }
 
   @override
@@ -519,6 +687,18 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
             Text(
               'Session transcript',
               style: theme.textTheme.titleMedium,
+            ),
+            const SizedBox(height: 8),
+            SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('All-day mode'),
+              subtitle: Text(
+                _autoSaveNoteId == null
+                    ? 'Keeps a time-bucketed daily note while listening'
+                    : 'Saving to note #$_autoSaveNoteId',
+              ),
+              value: _allDayMode,
+              onChanged: _listening || _initializing ? null : _setAllDayMode,
             ),
             const SizedBox(height: 8),
             Expanded(
@@ -567,7 +747,9 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
                     onPressed: (_sessionTranscript.trim().isEmpty || _listening)
                         ? null
                         : _saveNote,
-                    child: const Text('Save note'),
+                    child: Text(
+                      _autoSaveNoteId == null ? 'Save note' : 'Open note',
+                    ),
                   ),
                 ),
               ],
@@ -577,4 +759,14 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
       ),
     );
   }
+}
+
+class _TimedSegment {
+  const _TimedSegment({
+    required this.text,
+    required this.committedAt,
+  });
+
+  final String text;
+  final DateTime committedAt;
 }

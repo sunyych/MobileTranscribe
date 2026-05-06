@@ -4,6 +4,9 @@ class SettingsRepository {
   static const _speechLocaleKey = 'speech_locale_id';
   static const _whisperModelKey = 'whisper_model_id';
   static const _whisperLanguageCodesKey = 'whisper_language_codes';
+  static const _inputDeviceIdKey = 'input_device_id';
+  static const _inputDeviceLabelKey = 'input_device_label';
+  static const _allDayModeKey = 'all_day_mode';
 
   static const defaultWhisperModelId = 'base';
   static const defaultWhisperLanguageCodes = <String>['zh', 'en'];
@@ -62,4 +65,49 @@ class SettingsRepository {
       ..sort();
     await prefs.setStringList(_whisperLanguageCodesKey, normalized);
   }
+
+  Future<InputDevicePreference?> getInputDevicePreference() async {
+    final prefs = await SharedPreferences.getInstance();
+    final id = prefs.getString(_inputDeviceIdKey);
+    if (id == null || id.trim().isEmpty) {
+      return null;
+    }
+    return InputDevicePreference(
+      id: id,
+      label: prefs.getString(_inputDeviceLabelKey) ?? id,
+    );
+  }
+
+  Future<void> setInputDevicePreference(
+    InputDevicePreference? device,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (device == null || device.id.trim().isEmpty) {
+      await prefs.remove(_inputDeviceIdKey);
+      await prefs.remove(_inputDeviceLabelKey);
+      return;
+    }
+    await prefs.setString(_inputDeviceIdKey, device.id);
+    await prefs.setString(_inputDeviceLabelKey, device.label);
+  }
+
+  Future<bool> getAllDayMode() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_allDayModeKey) ?? false;
+  }
+
+  Future<void> setAllDayMode(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_allDayModeKey, enabled);
+  }
+}
+
+class InputDevicePreference {
+  const InputDevicePreference({
+    required this.id,
+    required this.label,
+  });
+
+  final String id;
+  final String label;
 }

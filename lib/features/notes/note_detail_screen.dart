@@ -32,7 +32,7 @@ class _NoteDetailScreenState extends ConsumerState<NoteDetailScreen> {
   }
 
   String _effectiveSource(String raw) {
-    const allowed = {'note', 'meeting', 'class'};
+    const allowed = {'note', 'meeting', 'class', 'daily'};
     if (allowed.contains(raw)) {
       return raw;
     }
@@ -176,7 +176,8 @@ class _NoteDetailScreenState extends ConsumerState<NoteDetailScreen> {
                 },
                 itemBuilder: (context) => const [
                   PopupMenuItem(value: 'share', child: Text('Share Markdown')),
-                  PopupMenuItem(value: 'savefile', child: Text('Save Markdown…')),
+                  PopupMenuItem(
+                      value: 'savefile', child: Text('Save Markdown…')),
                   PopupMenuItem(value: 'delete', child: Text('Delete')),
                 ],
               ),
@@ -193,12 +194,13 @@ class _NoteDetailScreenState extends ConsumerState<NoteDetailScreen> {
               ),
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
-                value: _source,
+                initialValue: _source,
                 decoration: const InputDecoration(labelText: 'Source'),
                 items: const [
                   DropdownMenuItem(value: 'note', child: Text('note')),
                   DropdownMenuItem(value: 'meeting', child: Text('meeting')),
                   DropdownMenuItem(value: 'class', child: Text('class')),
+                  DropdownMenuItem(value: 'daily', child: Text('daily')),
                 ],
                 onChanged: (v) {
                   if (v == null) {
@@ -212,7 +214,8 @@ class _NoteDetailScreenState extends ConsumerState<NoteDetailScreen> {
                 controller: g,
                 decoration: const InputDecoration(
                   labelText: 'Tags',
-                  helperText: 'Comma-separated, also written to YAML frontmatter',
+                  helperText:
+                      'Comma-separated, also written to YAML frontmatter',
                 ),
               ),
               const SizedBox(height: 12),

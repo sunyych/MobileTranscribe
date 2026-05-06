@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:record/record.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
 import '../../data/settings_repository.dart';
@@ -21,6 +22,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _loading = true;
   String? _selectedLocaleId;
   List<LocaleName> _locales = const [];
+  List<InputDevice> _inputDevices = const [];
+  String? _selectedInputDeviceId;
+  bool _inputDevicesLoading = false;
+  String? _inputDeviceError;
 
   String _selectedWhisperModelId = SettingsRepository.defaultWhisperModelId;
   Set<String> _enabledWhisperLanguages = Set<String>.from(
@@ -78,15 +83,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final savedLocale = await repo.getSpeechLocaleId();
     final savedWhisperModelId = await repo.getWhisperModelId();
     final savedWhisperLanguages = await repo.getWhisperLanguageCodes();
+    final savedInputDevice = await repo.getInputDevicePreference();
 
     if (!ok) {
       setState(() {
         _loading = false;
         _locales = const [];
         _selectedLocaleId = savedLocale;
+        _selectedInputDeviceId = savedInputDevice?.id;
         _selectedWhisperModelId = savedWhisperModelId;
         _enabledWhisperLanguages = savedWhisperLanguages.toSet();
       });
+      await _refreshInputDevices(requestPermission: false);
       await _refreshWhisperStatus(modelId: savedWhisperModelId);
       return;
     }
@@ -100,9 +108,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       _loading = false;
       _locales = locales;
       _selectedLocaleId = selected;
+      _selectedInputDeviceId = savedInputDevice?.id;
       _selectedWhisperModelId = savedWhisperModelId;
       _enabledWhisperLanguages = savedWhisperLanguages.toSet();
     });
+    await _refreshInputDevices(requestPermission: false);
     await _refreshWhisperStatus(modelId: savedWhisperModelId);
   }
 
@@ -113,6 +123,70 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Speech locale saved')),
+      );
+    }
+  }
+
+  Future<void> _refreshInputDevices({
+    required bool requestPermission,
+  }) async {
+    setState(() {
+      _inputDevicesLoading = true;
+      _inputDeviceError = null;
+    });
+    final recorder = AudioRecorder();
+    try {
+      final allowed = await recorder.hasPermission(request: requestPermission);
+      if (!allowed) {
+        if (mounted) {
+          setState(() {
+            _inputDevices = const [];
+            _inputDeviceError =
+                'Microphone permission is needed to list devices.';
+          });
+        }
+        return;
+      }
+      final devices = await recorder.listInputDevices();
+      if (mounted) {
+        setState(() {
+          _inputDevices = devices;
+          if (_selectedInputDeviceId != null &&
+              !devices.any((d) => d.id == _selectedInputDeviceId)) {
+            _inputDeviceError =
+                'Selected microphone is not currently connected.';
+          }
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _inputDeviceError = 'Failed to list microphones: $e');
+      }
+    } finally {
+      await recorder.dispose();
+      if (mounted) {
+        setState(() => _inputDevicesLoading = false);
+      }
+    }
+  }
+
+  Future<void> _persistInputDevice(String? deviceId) async {
+    InputDevice? device;
+    for (final candidate in _inputDevices) {
+      if (candidate.id == deviceId) {
+        device = candidate;
+        break;
+      }
+    }
+    await ref.read(settingsRepositoryProvider).setInputDevicePreference(
+          device == null
+              ? null
+              : InputDevicePreference(id: device.id, label: device.label),
+        );
+    setState(() => _selectedInputDeviceId = device?.id);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Microphone saved')),
       );
     }
   }
@@ -341,7 +415,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ),
         const SizedBox(height: 12),
         DropdownButtonFormField<String?>(
-          value: _selectedLocaleId,
+          initialValue: _selectedLocaleId,
           decoration: const InputDecoration(
             labelText: 'Recognition locale',
           ),
@@ -359,6 +433,81 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ],
           onChanged: (v) => _persist(v),
         ),
+      ],
+    );
+  }
+
+  Widget _buildInputDeviceSection(ThemeData theme) {
+    final selectedConnected = _selectedInputDeviceId == null ||
+        _inputDevices.any((d) => d.id == _selectedInputDeviceId);
+    final selectedValue = selectedConnected ? _selectedInputDeviceId : null;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text('Microphone', style: theme.textTheme.titleMedium),
+            ),
+            IconButton(
+              tooltip: 'Refresh microphones',
+              onPressed: _inputDevicesLoading
+                  ? null
+                  : () => _refreshInputDevices(requestPermission: false),
+              icon: _inputDevicesLoading
+                  ? SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: theme.colorScheme.primary,
+                      ),
+                    )
+                  : const Icon(Icons.refresh),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        DropdownButtonFormField<String?>(
+          initialValue: selectedValue,
+          decoration: const InputDecoration(
+            labelText: 'Input device',
+          ),
+          items: [
+            const DropdownMenuItem<String?>(
+              value: null,
+              child: Text('System default'),
+            ),
+            ..._inputDevices.map(
+              (device) => DropdownMenuItem<String?>(
+                value: device.id,
+                child: Text(device.label),
+              ),
+            ),
+          ],
+          onChanged: _inputDevicesLoading ? null : _persistInputDevice,
+        ),
+        if (_inputDeviceError != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            _inputDeviceError!,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.error,
+            ),
+          ),
+        ],
+        if (_inputDevices.isEmpty && !_inputDevicesLoading) ...[
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => _refreshInputDevices(requestPermission: true),
+              icon: const Icon(Icons.mic),
+              label: const Text('Allow microphone'),
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -392,7 +541,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ),
         const SizedBox(height: 8),
         DropdownButtonFormField<String>(
-          value: null,
+          initialValue: null,
           decoration: const InputDecoration(
             labelText: 'Add another language',
           ),
@@ -443,21 +592,26 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           style: theme.textTheme.bodyMedium,
         ),
         const SizedBox(height: 12),
-        for (final modelId in WhisperAsrService.supportedModelIds())
-          RadioListTile<String>(
-            contentPadding: EdgeInsets.zero,
-            value: modelId,
-            groupValue: _selectedWhisperModelId,
-            title: Text(WhisperAsrService.modelLabelForId(modelId)),
-            subtitle: Text(_modelDescription(modelId)),
-            onChanged: _whisperDownloading
-                ? null
-                : (value) {
-                    if (value != null) {
-                      _persistWhisperModel(value);
-                    }
-                  },
+        RadioGroup<String>(
+          groupValue: _selectedWhisperModelId,
+          onChanged: (value) {
+            if (!_whisperDownloading && value != null) {
+              _persistWhisperModel(value);
+            }
+          },
+          child: Column(
+            children: [
+              for (final modelId in WhisperAsrService.supportedModelIds())
+                RadioListTile<String>(
+                  contentPadding: EdgeInsets.zero,
+                  value: modelId,
+                  title: Text(WhisperAsrService.modelLabelForId(modelId)),
+                  subtitle: Text(_modelDescription(modelId)),
+                  enabled: !_whisperDownloading,
+                ),
+            ],
           ),
+        ),
         const SizedBox(height: 8),
         Row(
           children: [
@@ -563,6 +717,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    _buildInputDeviceSection(theme),
+                    const SizedBox(height: 28),
                     if (_mobileWhisper)
                       _buildMobileLanguagesSection(theme)
                     else
